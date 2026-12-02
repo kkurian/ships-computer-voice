@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""tools/bench: the command; bench.py holds the code."""
+import sys
+
+from bench import main
+
+sys.exit(main())

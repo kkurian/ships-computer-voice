@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""say: the command; say.py holds the code."""
+import sys
+
+from say import main
+
+sys.exit(main())

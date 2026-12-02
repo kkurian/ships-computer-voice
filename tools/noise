@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""tools/noise: the command; noise.py holds the code."""
+import sys
+
+from noise import main
+
+sys.exit(main())

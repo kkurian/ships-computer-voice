@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Speak text in the ship's-computer voice, streamed, or render it to a WAV file.
 
-    say.py "Diagnostic complete."              # speak (stdin works too)
-    say.py --out reply.wav "Working."          # render to a WAV file instead
-    say.py --say-as project=PRAH-ject "..."    # a pronunciation hint for this request
-    say.py --print-text "..."                  # print the text the voice will read
-    say.py --take 1 --out reply.wav "Working." # a different take of the same line
-    say.py --voice-seed vega "Working."        # another voice from voices.tsv
+    say "Diagnostic complete."              # speak (stdin works too)
+    say --out reply.wav "Working."          # render to a WAV file instead
+    say --say-as project=PRAH-ject "..."    # a pronunciation hint for this request
+    say --print-text "..."                  # print the text the voice will read
+    say --take 1 --out reply.wav "Working." # a different take of the same line
+    say --voice-seed vega "Working."        # another voice from voices.tsv
 
 The voice is a Qwen3-TTS fine-tune, run by mlx-audio on Apple silicon. It runs in
 a worker: a separate process, in its own venv, that loads the model on first use,
