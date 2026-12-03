@@ -45,7 +45,7 @@ echo "Working." | ./say
 ./say --print-text "Project build complete."     # prints: PRAH-ject build complete.
 ```
 
-- The first call starts a worker: a separate process in `.qwen/` that loads the model (2-20 s, depending on the disk cache), warms it up and then serves requests over a Unix socket, one at a time. It exits after 10 minutes without a request (`SHIPS_COMPUTER_QWEN_IDLE`, seconds). While loaded it holds about 1.9 GiB. `./say.py --stop-worker` stops it.
+- The first call starts a worker: a separate process in `.qwen/` that loads the model (2-20 s, depending on the disk cache), warms it up and then serves requests over a Unix socket, one at a time. It exits after 10 minutes without a request (`SHIPS_COMPUTER_QWEN_IDLE`, seconds). While loaded it holds about 1.9 GiB. `./say --stop-worker` stops it.
 - Audio streams as it is generated, in half-second pieces, through `ffmpeg` to the speakers, so speech starts before the sentence is finished. Text over 400 characters is generated a few sentences at a time.
 - The audio passes through moderate compression, +5 dB and a limiter. Set `SHIPS_COMPUTER_VOICE_FX` to change the `ffmpeg` filter chain, or to `""` to turn it off. On macOS the player is `ffmpeg -f audiotoolbox`, not `ffplay`, which can clip the first syllable.
 - Pronunciation: whole words, case-insensitive, respelled from `pronounce.tsv`, then any `pronounce-*.tsv` beside it (your own; git ignores them), then the tables listed in `SHIPS_COMPUTER_PRONOUNCE` (colon-separated), then `--say-as WORD=RESPELLING` (repeatable). Later entries win. Capitals in a respelling mark stress; the voice does not spell them out.
@@ -122,7 +122,7 @@ Intelligibility: Whisper small.en (`tools/readback`) transcribed each line; the 
 | "Project build complete…" | "Project Build Complete Three of four features passing." | 1.00 |
 | Status report | exact | 1.00 |
 
-Mean 1.00; 7 of 7 exact. A second run, from a fresh clone, scored 0.98: Whisper heard "signing key" as "sign-in key" (the voice samples, so each render differs a little). Noise floor (`tools/noise.py`, the quietest 10% of 20 ms frames, before VOICE_FX): -111 dBFS mean, against speech at -17 dBFS; the pauses are near digital silence.
+Mean 1.00; 7 of 7 exact. A second run, from a fresh clone, scored 0.98: Whisper heard "signing key" as "sign-in key" (the voice samples, so each render differs a little). Noise floor (`tools/noise`, the quietest 10% of 20 ms frames, before VOICE_FX): -111 dBFS mean, against speech at -17 dBFS; the pauses are near digital silence.
 
 Not measured: older or newer Macs, Linux, listener ratings.
 
