@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Speak text in the ship's-computer voice, streamed, or render it to a WAV file.
 
-    say.py "Diagnostic complete."              # speak (stdin works too)
-    say.py --out reply.wav "Working."          # render to a WAV file instead
-    say.py --say-as project=PRAH-ject "..."    # a pronunciation hint for this request
-    say.py --print-text "..."                  # print the text the voice will read
-    say.py --take 1 --out reply.wav "Working." # a different take of the same line
-    say.py --voice-seed vega "Working."        # another voice from voices.tsv
+    say "Diagnostic complete."              # speak (stdin works too)
+    say --out reply.wav "Working."          # render to a WAV file instead
+    say --say-as project=PRAH-ject "..."    # a pronunciation hint for this request
+    say --print-text "..."                  # print the text the voice will read
+    say --take 1 --out reply.wav "Working." # a different take of the same line
+    say --voice-seed vega "Working."        # another voice from voices.tsv
 
 The voice is a Qwen3-TTS fine-tune, run by mlx-audio on Apple silicon. It runs in
 a worker: a separate process, in its own venv, that loads the model on first use,
@@ -840,16 +840,21 @@ def pump(chunks, cmds: list) -> bool:
     return ok and all(p.returncode == 0 for p in procs)
 
 
+# By full path: this repository's own command is also named say, and a bare
+# "say" would find it first wherever the repository is on PATH.
+SYSTEM_SAY = "/usr/bin/say"
+
+
 def system_say(text: str, out: str | None, reason: str) -> bool:
     """The fallback: a macOS system voice. Says why, once, on stderr."""
-    if sys.platform != "darwin" or not shutil.which("say"):
+    if sys.platform != "darwin" or not os.access(SYSTEM_SAY, os.X_OK):
         sys.stderr.write(f"say.py: {reason}; no fallback voice on this system\n")
         return False
-    listing = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    listing = subprocess.run([SYSTEM_SAY, "-v", "?"], capture_output=True, text=True).stdout
     voice = pick_system_voice(parse_say_voices(listing))
     sys.stderr.write(f"say.py: {reason}; speaking with the macOS voice "
                      f"{voice or '(system default)'} instead\n")
-    cmd = ["say", *(["-v", voice] if voice else []), "-f", "-"]
+    cmd = [SYSTEM_SAY, *(["-v", voice] if voice else []), "-f", "-"]
     if out:
         cmd += ["-o", out, "--file-format=WAVE", "--data-format=LEI16@24000"]
     return subprocess.run(cmd, input=text.encode()).returncode == 0

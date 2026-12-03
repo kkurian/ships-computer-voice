@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""tools/readback: the command; readback.py holds the code."""
+import sys
+
+from readback import main
+
+sys.exit(main())

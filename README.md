@@ -12,11 +12,11 @@ This repository used to hold a Piper voice; that is release [v1.0.0](../../relea
 
 ## What's here
 
-- `say.py`: speaks text, streamed, or renders a WAV file. Standard library only; it runs the model in a worker process.
+- `say` (a thin wrapper that runs `say.py`): speaks text, streamed, or renders a WAV file. Standard library only; it runs the model in a worker process.
 - `pronounce.tsv`: the pronunciation table (format at the top of the file). `voices.tsv`: named voice seeds for `--voice-seed`. `test_say.py`: unit tests for the text handling.
 - `requirements-qwen.txt`: the voice runtime (mlx-audio and its dependencies), pinned exactly.
 - `training/`: the fine-tuning pipeline: clip preparation, Qwen's fine-tuning script with fixes, an unattended pod runner, a cost guard, a copier, conversion to MLX. `requirements-training.txt` pins it.
-- `tools/`: `bench.py` (speed, through say.py), `readback.py` (intelligibility, Whisper), `noise.py` (noise floor). `requirements-tools.txt` pins the last two.
+- `tools/`: `bench` (speed, through say.py), `readback` (intelligibility, Whisper), `noise` (noise floor); each is a thin wrapper that runs the `.py` beside it. `requirements-tools.txt` pins the last two.
 - The voice itself is not in git. It is attached to release [v2.0.0](../../releases/tag/v2.0.0); `SHA256SUMS` here lists its checksums.
 
 ## Install
@@ -38,14 +38,14 @@ The archive is 1.8 GB and unpacks to `ships-computer-v1-mlx-6bit/`.
 ## Use
 
 ```sh
-./say.py "Diagnostic complete."
-echo "Working." | ./say.py
-./say.py --out reply.wav "Unable to comply."
-./say.py --say-as data=DAY-tuh "Accessing data."
-./say.py --print-text "Project build complete."     # prints: PRAH-ject build complete.
+./say "Diagnostic complete."
+echo "Working." | ./say
+./say --out reply.wav "Unable to comply."
+./say --say-as data=DAY-tuh "Accessing data."
+./say --print-text "Project build complete."     # prints: PRAH-ject build complete.
 ```
 
-- The first call starts a worker: a separate process in `.qwen/` that loads the model (2-20 s, depending on the disk cache), warms it up and then serves requests over a Unix socket, one at a time. It exits after 10 minutes without a request (`SHIPS_COMPUTER_QWEN_IDLE`, seconds). While loaded it holds about 1.9 GiB. `./say.py --stop-worker` stops it.
+- The first call starts a worker: a separate process in `.qwen/` that loads the model (2-20 s, depending on the disk cache), warms it up and then serves requests over a Unix socket, one at a time. It exits after 10 minutes without a request (`SHIPS_COMPUTER_QWEN_IDLE`, seconds). While loaded it holds about 1.9 GiB. `./say --stop-worker` stops it.
 - Audio streams as it is generated, in half-second pieces, through `ffmpeg` to the speakers, so speech starts before the sentence is finished. Text over 400 characters is generated a few sentences at a time.
 - The audio passes through moderate compression, +5 dB and a limiter. Set `SHIPS_COMPUTER_VOICE_FX` to change the `ffmpeg` filter chain, or to `""` to turn it off. On macOS the player is `ffmpeg -f audiotoolbox`, not `ffplay`, which can clip the first syllable.
 - Pronunciation: whole words, case-insensitive, respelled from `pronounce.tsv`, then any `pronounce-*.tsv` beside it (your own; git ignores them), then the tables listed in `SHIPS_COMPUTER_PRONOUNCE` (colon-separated), then `--say-as WORD=RESPELLING` (repeatable). Later entries win. Capitals in a respelling mark stress; the voice does not spell them out.
@@ -92,7 +92,7 @@ The figure is the pod's run time at its hourly price. The pod was deleted afterw
 
 ## Performance on an M1
 
-Apple M1, 16 GB, macOS 26, load average 1.9. `tools/bench.py --runs 3`, median of 3 warm runs through `say.py`'s worker, the 6-bit model. Times run from the request to the worker to the first and last audio.
+Apple M1, 16 GB, macOS 26, load average 1.9. `tools/bench --runs 3`, median of 3 warm runs through `say.py`'s worker, the 6-bit model. Times run from the request to the worker to the first and last audio.
 
 | Line | Speech | First audio | Total | Work per second of speech |
 |---|---|---|---|---|
@@ -110,7 +110,7 @@ Apple M1, 16 GB, macOS 26, load average 1.9. `tools/bench.py --runs 3`, median o
 - A second run, from a fresh clone of this repository: 0.41 s median first audio, 0.77 s of work per second of speech.
 - In another run, with macOS's media-analysis service using most of a core, the voice slowed to 1.06 s of work per second of speech (four lines over 1.17 s). A stream that slow falls behind and stutters; the voice needs most of an idle M1.
 
-Intelligibility: Whisper small.en (`tools/readback.py`) transcribed each line; the score is word-sequence similarity to the input, ignoring case and punctuation (1.00 = exact).
+Intelligibility: Whisper small.en (`tools/readback`) transcribed each line; the score is word-sequence similarity to the input, ignoring case and punctuation (1.00 = exact).
 
 | Line | Whisper heard | Score |
 |---|---|---|
@@ -122,7 +122,7 @@ Intelligibility: Whisper small.en (`tools/readback.py`) transcribed each line; t
 | "Project build complete…" | "Project Build Complete Three of four features passing." | 1.00 |
 | Status report | exact | 1.00 |
 
-Mean 1.00; 7 of 7 exact. A second run, from a fresh clone, scored 0.98: Whisper heard "signing key" as "sign-in key" (the voice samples, so each render differs a little). Noise floor (`tools/noise.py`, the quietest 10% of 20 ms frames, before VOICE_FX): -111 dBFS mean, against speech at -17 dBFS; the pauses are near digital silence.
+Mean 1.00; 7 of 7 exact. A second run, from a fresh clone, scored 0.98: Whisper heard "signing key" as "sign-in key" (the voice samples, so each render differs a little). Noise floor (`tools/noise`, the quietest 10% of 20 ms frames, before VOICE_FX): -111 dBFS mean, against speech at -17 dBFS; the pauses are near digital silence.
 
 Not measured: older or newer Macs, Linux, listener ratings.
 
