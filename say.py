@@ -72,6 +72,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -124,6 +125,15 @@ DEFAULT_TOP_P = 0.9
 DEFAULT_TOP_K = 50
 LANG_CODE = "auto"          # no language token, as training/sanity.py runs the voice
 STREAM_INTERVAL = 0.5       # seconds of audio per streamed piece
+# How long one party may make no progress on the socket or a pipe before the other
+# drops it. Measured Dec 3, 2026 on the Mac Studio: a warm line takes 1.3 s to its first
+# audio, a cached line 0.1 s, a cold model load 18.4 s. A party that moves no byte for
+# twice (warm line + cold load) is stalled, not slow. Slices keep each wait to the
+# playback time of 64 KiB (about 1.4 s of audio), so a client that plays in real time
+# never comes near the bound.
+WARM_LINE_S, CACHED_LINE_S, COLD_LOAD_S = 1.3, 0.1, 18.4
+STALL_S = round(2 * (WARM_LINE_S + COLD_LOAD_S), 1)   # 39.4
+SLICE = 1 << 16
 WIRE_VERSION = 4            # bump when the request or the rendering changes
 SPEECH_LEVEL_DB = -19.5     # --out: each chunk's gated RMS level, dBFS (the model's typical level)
 
@@ -614,6 +624,8 @@ def frame(kind: bytes, payload: bytes = b"") -> bytes:
 
 
 def read_frame(f) -> tuple:
+    """One frame, or (None, b"") at end of stream. On a socket file with a timeout
+    (see STALL_S), a peer that sends nothing raises socket.timeout."""
     head = f.read(5)
     if len(head) < 5:
         return None, b""
@@ -729,11 +741,15 @@ def open_stream(text: str, model: Path | None = None, python: Path | None = None
     model, python = model or model_dir(), python or qwen_python()
     for attempt in (1, 2):
         s = connect_worker(model, python)
+        s.settimeout(STALL_S)   # every send and every frame read gets this deadline
         f = s.makefile("rb")
         try:
             req = {**(options or render_options()), "text": text}
             s.sendall(json.dumps(req).encode() + b"\n")
             kind, payload = read_frame(f)
+        except socket.timeout:
+            s.close()
+            raise Unavailable(f"voice worker sent nothing for {STALL_S:.0f} s")
         except OSError:
             kind, payload = None, b""
         if kind is None and attempt == 1:
@@ -753,7 +769,10 @@ def open_stream(text: str, model: Path | None = None, python: Path | None = None
 def _chunks(s: socket.socket, f):
     try:
         while True:
-            kind, payload = read_frame(f)
+            try:
+                kind, payload = read_frame(f)
+            except socket.timeout:
+                raise RuntimeError(f"voice worker sent nothing for {STALL_S:.0f} s mid-speech")
             if kind == b"A":
                 yield payload
             elif kind == b"Z":
@@ -774,6 +793,7 @@ def stop_worker() -> bool:
     except OSError:
         return False
     with s:
+        s.settimeout(STALL_S)
         s.sendall(b'{"cmd": "stop"}\n')
         s.recv(16)
     return True
@@ -807,8 +827,11 @@ def render_pipeline(rate: int, out_wav: str) -> list:
     return [["ffmpeg", "-loglevel", "quiet", "-y", *_raw_in(rate), *_fx(), out_wav]]
 
 
-def pump(chunks, cmds: list) -> bool:
-    """Feed PCM chunks through a chain of commands. True if every stage exits 0."""
+def pump(chunks, cmds: list, stall_s: float = STALL_S) -> bool:
+    """Feed PCM chunks through a chain of commands. True if every stage exits 0.
+
+    A stage that stops reading, or does not exit once its input closes, for `stall_s`
+    is ended by pid and pump returns False."""
     procs = []
     upstream = subprocess.PIPE
     for i, cmd in enumerate(cmds):
@@ -823,8 +846,10 @@ def pump(chunks, cmds: list) -> bool:
     ok = True
     try:
         for chunk in chunks:
-            procs[0].stdin.write(chunk)
-            procs[0].stdin.flush()
+            if not _write_pipe(procs[0].stdin, chunk, stall_s):
+                sys.stderr.write(f"say.py: {cmds[0][0]} read nothing for {stall_s:g} s; ended it\n")
+                ok = False
+                break
     except RuntimeError as e:
         sys.stderr.write(f"say.py: {e}\n")
         ok = False
@@ -835,14 +860,49 @@ def pump(chunks, cmds: list) -> bool:
             procs[0].stdin.close()
         except BrokenPipeError:
             pass
-        for p in procs:
-            p.wait()
+        ok = _reap(procs, stall_s, force=not ok) and ok
     return ok and all(p.returncode == 0 for p in procs)
 
 
-# By full path: this repository's own command is also named say, and a bare
-# "say" would find it first wherever the repository is on PATH.
-SYSTEM_SAY = "/usr/bin/say"
+def _write_pipe(pipe, data: bytes, stall_s: float) -> bool:
+    """Write all of `data`; False if the reader takes no byte for `stall_s`.
+
+    Writes never block: select waits for room, so a reader stuck opening its output
+    (ffmpeg on a dead audio device) cannot hold pump forever.
+    """
+    fd = pipe.fileno()
+    os.set_blocking(fd, False)
+    view = memoryview(data)
+    while view:
+        _, ready, _ = select.select([], [fd], [], stall_s)
+        if not ready:
+            return False
+        try:
+            view = view[os.write(fd, view[:SLICE]):]
+        except BlockingIOError:
+            pass
+    return True
+
+
+def _reap(procs: list, stall_s: float, force: bool) -> bool:
+    """Wait for every stage; end by pid any that has not exited within `stall_s`.
+
+    After the input closes, a working stage finishes in the time it takes to play
+    what it holds, so no exit within `stall_s` means it is stuck. `force` ends them
+    at once (the feed already failed).
+    """
+    clean = not force
+    for p in procs:
+        if force:
+            p.kill()
+        try:
+            p.wait(timeout=stall_s)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            clean = False
+            sys.stderr.write(f"say.py: pid {p.pid} did not exit within {stall_s:g} s; ended it\n")
+    return clean
 
 
 def system_say(text: str, out: str | None, reason: str) -> bool:
@@ -1033,7 +1093,7 @@ def worker_main(model: Path, sock_path: Path) -> int:
                 log("idle_exit", idle_s=idle)
                 return 0
             with conn:
-                conn.settimeout(None)
+                conn.settimeout(STALL_S)   # a client that stops reading is dropped, not waited for
                 if not _serve(conn, voice, log):
                     log("stop")
                     return 0
@@ -1077,6 +1137,14 @@ def _render_chunk(voice, part: str, settings: dict, cache: ChunkCache | None, bu
     return info, pieces()
 
 
+def _send(conn: socket.socket, data: bytes) -> None:
+    """sendall in slices: each slice has the connection's STALL_S deadline, so a client
+    that drains slowly but steadily is served and one that stops is not."""
+    view = memoryview(data)
+    for i in range(0, len(view), SLICE):
+        conn.sendall(view[i:i + SLICE])
+
+
 def _serve(conn: socket.socket, voice, log) -> bool:
     """Answer one request. False if it asked the worker to stop."""
     f = conn.makefile("rb")
@@ -1084,8 +1152,14 @@ def _serve(conn: socket.socket, voice, log) -> bool:
         req = json.loads(f.readline(1 << 20) or b"{}")
     except ValueError:
         req = {}
+    except OSError as e:   # connected and sent no request line within STALL_S
+        log("client_stalled", error=f"{type(e).__name__}: {e}")
+        return True
     if req.get("cmd") == "stop":
-        conn.sendall(frame(b"Z"))
+        try:
+            _send(conn, frame(b"Z"))
+        except OSError:
+            pass
         return False
     text = str(req.get("text", "")).strip()
     rate = voice.rate
@@ -1111,21 +1185,24 @@ def _serve(conn: socket.socket, voice, log) -> bool:
                     pcm = normalize_pcm(pcm, rate)
                 if not sent:
                     first = time.monotonic() - t0
-                    conn.sendall(frame(b"H", json.dumps({"sample_rate": rate}).encode()))
+                    _send(conn, frame(b"H", json.dumps({"sample_rate": rate}).encode()))
                     sent = True
-                conn.sendall(frame(b"A", pcm))
+                _send(conn, frame(b"A", pcm))
                 samples += len(pcm) // 2
             chunks.append(info)
         if not sent:
             raise RuntimeError("the model produced no audio")
-        conn.sendall(frame(b"Z"))
+        _send(conn, frame(b"Z"))
+    except socket.timeout:
+        log("client_stalled", chars=len(text), audio_s=round(samples / rate, 2))
+        return True
     except (BrokenPipeError, ConnectionResetError):
         log("client_gone", chars=len(text), audio_s=round(samples / rate, 2))
         return True
     except Exception as e:  # noqa: BLE001 - one bad request must not kill the worker
         log("request_failed", text=text, error=f"{type(e).__name__}: {e}")
         try:
-            conn.sendall(frame(b"E", json.dumps({"error": f"{type(e).__name__}: {e}"}).encode()))
+            _send(conn, frame(b"E", json.dumps({"error": f"{type(e).__name__}: {e}"}).encode()))
         except OSError:
             pass
         return True
