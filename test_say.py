@@ -635,6 +635,96 @@ class Pins(unittest.TestCase):
         self.assertEqual(sorted(names), ["ships-computer-v1-hf-bf16.tar", "ships-computer-v1-mlx-6bit.tar"])
 
 
+class BigVoice(FakeVoice):
+    """One piece far larger than any socket buffer, so a client that never reads fills it."""
+
+    def generate(self, text, seed, st, cache=None):
+        self.calls.append((text, seed, st))
+        yield b"\x00" * (8 << 20)
+
+
+class Stalls(unittest.TestCase):
+    """One stalled party must not hold the worker or a client. The deadline is
+    shortened to 0.05 s; every case ends because nothing ever moves, not because
+    time passed, so none depends on how fast the machine is."""
+
+    def test_worker_drops_a_client_that_stops_reading(self):
+        a, b = socket.socketpair()
+        events = []
+        with a, b:
+            b.settimeout(0.05)
+            a.sendall(b'{"text": "Hello there.", "cache": null}\n')   # then a never reads
+            self.assertTrue(say._serve(b, BigVoice(), lambda e, **f: events.append(e)))
+        self.assertIn("client_stalled", events)
+
+    def test_worker_drops_a_client_that_sends_no_request(self):
+        a, b = socket.socketpair()
+        events = []
+        with a, b:
+            b.settimeout(0.05)
+            self.assertTrue(say._serve(b, FakeVoice(), lambda e, **f: events.append(e)))
+        self.assertEqual(events, ["client_stalled"])
+
+    def test_worker_serves_the_next_client_after_dropping_one(self):
+        a, b = socket.socketpair()
+        with a, b:
+            b.settimeout(0.05)
+            a.sendall(b'{"text": "Hello there.", "cache": null}\n')
+            say._serve(b, BigVoice(), lambda e, **f: None)
+        self.assertGreater(len(serve(FakeVoice(), {"text": "Hello there.", "cache": None})), 0)
+
+    def test_read_frame_times_out_on_a_silent_worker(self):
+        a, b = socket.socketpair()
+        with a, b:
+            a.settimeout(0.05)
+            with self.assertRaises(socket.timeout):
+                say.read_frame(a.makefile("rb"))
+
+    def test_chunks_reports_a_worker_that_goes_silent_mid_speech(self):
+        a, b = socket.socketpair()
+        with b:
+            a.settimeout(0.05)
+            b.sendall(say.frame(b"A", b"\x01\x02"))
+            it = say._chunks(a, a.makefile("rb"))
+            self.assertEqual(next(it), b"\x01\x02")
+            with self.assertRaisesRegex(RuntimeError, "sent nothing"):
+                next(it)
+
+    @staticmethod
+    def spawned():
+        real, made = subprocess.Popen, []
+
+        def spy(*args, **kw):
+            made.append(real(*args, **kw))
+            return made[-1]
+        return made, unittest.mock.patch.object(subprocess, "Popen", spy)
+
+    # A stage that blocks forever without sleeping: it reads a pipe nobody writes.
+    STUCK = [sys.executable, "-c", "import os; os.read(os.pipe()[0], 1)"]
+    DRAIN = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]
+
+    def test_pump_ends_a_stage_that_never_reads_its_input(self):
+        made, patch = self.spawned()
+        with patch, unittest.mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertFalse(say.pump(iter([b"\x00" * (4 << 20)]), [self.STUCK], stall_s=0.05))
+        self.assertIsNotNone(made[0].poll())
+
+    def test_pump_ends_a_stage_that_does_not_exit_after_its_input_closes(self):
+        made, patch = self.spawned()
+        with patch, unittest.mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertFalse(say.pump(iter([b"\x00"]), [self.STUCK], stall_s=0.05))
+        self.assertIsNotNone(made[0].poll())
+
+    def test_pump_passes_a_stage_that_reads_everything(self):
+        self.assertTrue(say.pump(iter([b"\x00" * (1 << 20)] * 3), [self.DRAIN]))
+
+    def test_system_say_path_is_defined(self):
+        self.assertEqual(say.SYSTEM_SAY, "/usr/bin/say")
+
+    def test_the_bound_comes_from_the_measured_times(self):
+        self.assertEqual(say.STALL_S, 2 * (say.WARM_LINE_S + say.COLD_LOAD_S))
+
+
 class Cli(unittest.TestCase):
     def test_bad_sampling_values_are_usage_errors(self):
         for args in (["--top-p", "0"], ["--top-p", "1.5"], ["--temperature", "-1"]):
