@@ -905,6 +905,11 @@ def _reap(procs: list, stall_s: float, force: bool) -> bool:
     return clean
 
 
+# By full path: this repository's own command is also named say, and a bare
+# "say" would find it first wherever the repository is on PATH.
+SYSTEM_SAY = "/usr/bin/say"
+
+
 def system_say(text: str, out: str | None, reason: str) -> bool:
     """The fallback: a macOS system voice. Says why, once, on stderr."""
     if sys.platform != "darwin" or not os.access(SYSTEM_SAY, os.X_OK):

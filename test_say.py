@@ -718,6 +718,9 @@ class Stalls(unittest.TestCase):
     def test_pump_passes_a_stage_that_reads_everything(self):
         self.assertTrue(say.pump(iter([b"\x00" * (1 << 20)] * 3), [self.DRAIN]))
 
+    def test_system_say_path_is_defined(self):
+        self.assertEqual(say.SYSTEM_SAY, "/usr/bin/say")
+
     def test_the_bound_comes_from_the_measured_times(self):
         self.assertEqual(say.STALL_S, 2 * (say.WARM_LINE_S + say.COLD_LOAD_S))
 
