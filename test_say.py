@@ -223,6 +223,117 @@ class PrintText(unittest.TestCase):
 
 
 
+class Dates(unittest.TestCase):
+    def d(self, text):
+        return say.expand_dates(text)
+
+    def test_month_then_day(self):
+        self.assertEqual(self.d("Dec 8"), "December 8th")
+        self.assertEqual(self.d("Dec. 8, 2026"), "December 8th, 2026")
+        self.assertEqual(self.d("Dec 9 at 10:22 PT"), "December 9th at 10:22 PT")
+        self.assertEqual(self.d("DEC 8"), "December 8th")
+        self.assertEqual(self.d("Dec 8th"), "December 8th")
+
+    def test_every_month_abbreviation(self):
+        for short, full in (("Jan", "January"), ("Feb", "February"), ("Mar", "March"), ("Apr", "April"),
+                            ("Jun", "June"), ("Jul", "July"), ("Aug", "August"), ("Sep", "September"),
+                            ("Sept", "September"), ("Oct", "October"), ("Nov", "November"),
+                            ("Dec", "December")):
+            for form in (short, short + ".", short.upper()):
+                self.assertEqual(self.d(f"due {form} 3"), f"due {full} 3rd", form)
+
+    def test_ordinals(self):
+        for day, said in (("1", "1st"), ("2", "2nd"), ("3", "3rd"), ("4", "4th"), ("11", "11th"),
+                          ("12", "12th"), ("13", "13th"), ("21", "21st"), ("22", "22nd"), ("23", "23rd"),
+                          ("31", "31st"), ("08", "8th")):
+            self.assertEqual(self.d(f"Nov {day}"), f"November {said}")
+
+    def test_month_in_full_takes_the_ordinal_too(self):
+        self.assertEqual(self.d("December 8"), "December 8th")
+        self.assertEqual(self.d("November 13th"), "November 13th")
+        self.assertEqual(self.d("8 December"), "the 8th of December")
+
+    def test_day_then_month(self):
+        self.assertEqual(self.d("8 Dec"), "the 8th of December")
+        self.assertEqual(self.d("on 8 Dec 2026"), "on the 8th of December 2026")
+        self.assertEqual(self.d("8-11 Dec"), "the 8th to the 11th of December")
+
+    def test_ranges(self):
+        self.assertEqual(self.d("Dec 8 to 11"), "December 8th to 11th")
+        self.assertEqual(self.d("Dec 8-11"), "December 8th to 11th")
+        self.assertEqual(self.d("Dec 8\u201311"), "December 8th to 11th")
+        self.assertEqual(self.d("Dec 31 to Jan 2"), "December 31st to January 2nd")
+
+    def test_weekdays_in_dates(self):
+        self.assertEqual(self.d("Wed Dec 9"), "Wednesday December 9th")
+        self.assertEqual(self.d("Wed, Dec 9 at 10:22"), "Wednesday, December 9th at 10:22")
+        self.assertEqual(self.d("Thurs 10 Dec"), "Thursday the 10th of December")
+        self.assertEqual(self.d("Fri at 3pm"), "Friday at 3pm")
+        self.assertEqual(self.d("We ship on Tue."), "We ship on Tuesday.")
+        self.assertEqual(self.d("Mon-Fri"), "Monday to Friday")
+        self.assertEqual(self.d("Sat and Sun."), "Saturday and Sunday.")
+        self.assertEqual(self.d("Mon, Wed and Fri"), "Monday, Wednesday and Friday")
+        for short, full in (("Mon", "Monday"), ("Tue", "Tuesday"), ("Tues", "Tuesday"), ("Wed", "Wednesday"),
+                            ("Thu", "Thursday"), ("Thur", "Thursday"), ("Thurs", "Thursday"),
+                            ("Fri", "Friday"), ("Sat", "Saturday"), ("Sun", "Sunday")):
+            self.assertEqual(self.d(f"{short} Dec 5"), f"{full} December 5th", short)
+
+    def test_month_and_year_and_after_a_lead_word(self):
+        self.assertEqual(self.d("Dec 2026"), "December 2026")
+        self.assertEqual(self.d("Ships in Dec."), "Ships in December.")
+
+    def test_sentence_stop_after_an_abbreviation_stays(self):
+        self.assertEqual(self.d("It lands on 8 Dec."), "It lands on the 8th of December.")
+        self.assertEqual(self.d("See you on Fri."), "See you on Friday.")
+
+    def test_words_that_only_look_like_dates_stay(self):
+        for text in ("Jan said the build is green.", "Ask Jan.", "Jan's doc", "Don't mar the paint.",
+                     "Mar the finish and redo it.", "May we go?", "the Sun rose", "She sat down.",
+                     "dec 8", "x = dec", "call dec(8)", "Decimal 8", "v1.8 Dec", "10:22 Dec",
+                     "Wed 3 people", "Sat in the car", "Oct-tree", "December", "The Sun and the Moon"):
+            self.assertEqual(self.d(text), text, text)
+
+    def test_times_and_decimals_are_not_days(self):
+        self.assertEqual(self.d("Dec 8 - 11:00"), "December 8th - 11:00")
+        self.assertEqual(self.d("Dec 8.5"), "Dec 8.5")
+
+    def test_print_text_expands_dates_before_the_tables(self):
+        r = subprocess.run([sys.executable, str(HERE / "say.py"), "--print-text", "--say-as",
+                            "december=dee-SEM-ber", "Wed Dec 9"], capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("SHIPS_COMPUTER_")})
+        self.assertEqual((r.returncode, r.stdout), (0, "Wednesday Dee-SEM-ber 9th\n"), r.stderr)
+
+
+class BuiltinTable(unittest.TestCase):
+    """The rows of pronounce.tsv itself."""
+
+    def setUp(self):
+        self.table, warnings = say.load_tables([], builtin=say.BUILTIN_TABLE)
+        self.assertEqual(warnings, [])
+
+    def a(self, text):
+        return say.apply_pronunciations(text, self.table)
+
+    def test_idempotent_every_form_and_case(self):
+        self.assertEqual(self.a("idempotent"), "eye-dem-poe-tent")
+        self.assertEqual(self.a("Idempotent writes."), "Eye-dem-poe-tent writes.")
+        self.assertEqual(self.a("IDEMPOTENT"), "Eye-dem-poe-tent")
+        self.assertEqual(self.a("idempotency keys"), "eye-dem-poe-ten-see keys")
+        self.assertEqual(self.a("Idempotency"), "Eye-dem-poe-ten-see")
+        self.assertEqual(self.a("runs idempotently."), "runs eye-dem-poe-tent-lee.")
+        self.assertEqual(self.a("idempotence"), "eye-dem-poe-tence")
+
+    def test_idempotent_beside_punctuation_and_hyphens(self):
+        self.assertEqual(self.a("non-idempotent"), "non-eye-dem-poe-tent")
+        self.assertEqual(self.a("idempotent-ish, idempotent's (idempotent)"),
+                         "eye-dem-poe-tent-ish, eye-dem-poe-tent's (eye-dem-poe-tent)")
+
+    def test_no_capital_syllable_in_the_respellings(self):
+        # A capital syllable in these respellings was sometimes spelled out letter by letter.
+        for word in ("idempotent", "idempotence", "idempotency", "idempotently"):
+            self.assertEqual(self.table[word], self.table[word].lower(), word)
+
+
 # ---------------------------------------------------------------------------
 # Repeatability
 

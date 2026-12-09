@@ -37,6 +37,10 @@ the sampling, not the timbre; the anchor keeps new lines closer to the sample.
 The worker renders a voice's anchor once and keeps it in the render cache.
 --no-anchor (or SHIPS_COMPUTER_VOICE_ANCHOR=0) turns it off.
 
+Dates: before the pronunciation tables, abbreviated months and weekdays used in
+a date are written out and days become ordinals ("Wed Dec 9" -> "Wednesday
+December 9th"; expand_dates). "Jan said", "the Sun" and "dec" stay as written.
+
 Pronunciation: pronounce.tsv next to this file, then each pronounce-*.tsv next
 to it (sorted by name; local tables, not in git), then each table named in
 SHIPS_COMPUTER_PRONOUNCE, then each --say-as hint; later entries win. The format
@@ -277,6 +281,99 @@ def apply_pronunciations(text: str, table: dict) -> str:
         return spelled
 
     return rx.sub(sub, text)
+
+
+# ---------------------------------------------------------------------------
+# Dates: pure functions, no I/O. The voice reads "Dec 8" as "deck eight" and
+# "December 8" as "December eight", so abbreviated months and weekdays used in a
+# date are written out and the day becomes an ordinal ("8th", which the voice
+# reads "eighth"). Only Title Case and ALL CAPS abbreviations count ("Dec",
+# "DEC"; "dec" is a code token), and only next to a day, a year, a time or a
+# word that introduces a date, so "Jan said", "the Sun" and "mar the paint"
+# stay as written.
+
+MONTHS = {"jan": "January", "feb": "February", "mar": "March", "apr": "April",
+          "jun": "June", "jul": "July", "aug": "August", "sep": "September",
+          "sept": "September", "oct": "October", "nov": "November", "dec": "December"}
+WEEKDAYS = {"mon": "Monday", "tue": "Tuesday", "tues": "Tuesday", "wed": "Wednesday",
+            "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday", "fri": "Friday",
+            "sat": "Saturday", "sun": "Sunday"}
+FULL_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+               "September", "October", "November", "December")
+# Words after which a lone month or weekday abbreviation is a date ("in Dec", "on Wed").
+MONTH_LEADS = ("in", "since", "until", "till", "through", "early", "mid", "late", "of",
+               "next", "last", "this", "during", "from", "by end of")
+WEEKDAY_LEADS = ("on", "by", "until", "till", "before", "after", "next", "last", "this",
+                 "from", "every", "through", "since")
+
+
+def _abbr_rx(table: dict) -> str:
+    """The table's keys as Title Case or ALL CAPS whole words."""
+    forms = sorted({f for k in table for f in (k.title(), k.upper())}, key=lambda f: (-len(f), f))
+    return rf"(?:{'|'.join(forms)})(?![\w'’])"
+
+
+_MON = _abbr_rx(MONTHS)
+_WD = _abbr_rx(WEEKDAYS)
+_FULL = "|".join(FULL_MONTHS)
+# A day of the month, with or without its suffix: not part of a longer number,
+# a time ("9:30"), a decimal ("8.5") or a word ("8px").
+_DAY = r"(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?![\w:]|[.,]\d)"
+_YEAR = r"(?:19|20)\d\d(?![\w:]|[.,]\d)"
+_TO = r"\s*(?:-|–|—|\bto\b|\bthrough\b|\buntil\b)\s*"
+_TIME = r"(?:at\s+)?\d{1,2}(?::\d\d|\s*[ap]\.?m\b)"
+
+
+def ordinal(day: str) -> str:
+    """'8' or '8th' -> '8th'; '22' -> '22nd'."""
+    n = int(re.match(r"\d+", day).group(0))
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _full(word: str, table: dict) -> str:
+    """An abbreviation's full name; a name already in full stays as it is."""
+    return table.get(word.rstrip(".").lower(), word)
+
+
+def _lead(words: tuple) -> str:
+    """Any of `words`, in any case, as whole words followed by space."""
+    return r"(?<![\w-])(?i:" + "|".join(w.replace(" ", r"\s+") for w in words) + r")\s+"
+
+
+def expand_dates(text: str) -> str:
+    """Write out the month and weekday abbreviations of dates, with ordinal days.
+
+    "Dec 8" -> "December 8th"; "Dec. 8, 2026" -> "December 8th, 2026";
+    "8 Dec" -> "the 8th of December"; "December 8" -> "December 8th"; "Wed Dec 9" -> "Wednesday December 9th";
+    "Dec 8 to 11" and "Dec 8-11" -> "December 8th to 11th"; "Dec 2026" ->
+    "December 2026"; "in Dec" -> "in December"; "on Wed" -> "on Wednesday";
+    "Mon-Fri" -> "Monday to Friday"; "Sat and Sun" -> "Saturday and Sunday". A full stop after an abbreviation is dropped
+    only when the date goes on after it, so a sentence's own stop stays.
+    """
+    # Weekdays: before a date or a time, in a range of weekdays, or after a word
+    # that introduces one.
+    month = rf"(?:{_MON}\.?|(?:{_FULL})\b)"
+    date_ahead = rf"(?=,?\s+(?:{month}|{_DAY}\s+{month}|\d{{1,2}}(?:st|nd|rd|th)\b|{_TIME}))"
+    t = re.sub(rf"(?<![\w-])({_WD})\.?{_TO}({_WD})",
+               lambda m: f"{_full(m[1], WEEKDAYS)} to {_full(m[2], WEEKDAYS)}", text)
+    # A list of weekdays: "Sat and Sun", "Mon, Wed and Fri", "Tue or Thu".
+    t = re.sub(rf"(?<![\w-]){_WD}\.?(?:(?:,\s*|,?\s+(?:and|or)\s+){_WD}\.?)+",
+               lambda m: re.sub(_WD, lambda w: _full(w[0], WEEKDAYS), m[0]), t)
+    t = re.sub(rf"(?<![\w-])({_WD})\.?{date_ahead}", lambda m: _full(m[1], WEEKDAYS), t)
+    t = re.sub(rf"({_lead(WEEKDAY_LEADS)})({_WD})", lambda m: m[1] + _full(m[2], WEEKDAYS), t)
+    # Month then day, with an optional range: "Dec 8", "Dec. 8-11", "Dec 8 to 11".
+    # A month in full takes the ordinal too: "December 8" -> "December 8th".
+    t = re.sub(rf"(?<![\w-])({_MON}|(?:{_FULL})\b)\.?\s+({_DAY})(?:{_TO}({_DAY}))?",
+               lambda m: f"{_full(m[1], MONTHS)} {ordinal(m[2])}" + (f" to {ordinal(m[3])}" if m[3] else ""), t)
+    # Day then month: "8 Dec", "8-11 Dec", "8 December".
+    t = re.sub(rf"(?<![\w:.,-])({_DAY})(?:{_TO}({_DAY}))?\s+({_MON}|(?:{_FULL})\b)",
+               lambda m: f"the {ordinal(m[1])}" + (f" to the {ordinal(m[2])}" if m[2] else "")
+               + f" of {_full(m[3], MONTHS)}", t)
+    # Month then year, and a lone month after a word that introduces a date.
+    t = re.sub(rf"(?<![\w-])({_MON})\.?(?=,?\s+{_YEAR})", lambda m: _full(m[1], MONTHS), t)
+    t = re.sub(rf"({_lead(MONTH_LEADS)})({_MON})", lambda m: m[1] + _full(m[2], MONTHS), t)
+    return t
 
 
 def split_text(text: str, limit: int = TEXT_LIMIT) -> list:
@@ -1230,7 +1327,7 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--say-as", action="append", default=[], metavar="WORD=RESPELLING",
                     help="pronounce WORD as RESPELLING for this request (repeatable)")
     ap.add_argument("--print-text", action="store_true",
-                    help="print the text after pronunciation tables and hints, and exit")
+                    help="print the text after dates, pronunciation tables and hints, and exit")
     ap.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE,
                     help=f"sampling temperature, 0 for greedy (default {DEFAULT_TEMPERATURE}; "
                          "the model's own is 0.9)")
@@ -1283,7 +1380,7 @@ def main(argv: list | None = None) -> int:
     text = " ".join(a.text).strip() or ("" if sys.stdin.isatty() else sys.stdin.read().strip())
     if not text:
         return 0
-    spoken = apply_pronunciations(text, table)
+    spoken = apply_pronunciations(expand_dates(text), table)
     if a.print_text:
         print(spoken)
         return 0
