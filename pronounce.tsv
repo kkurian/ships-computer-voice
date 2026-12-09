@@ -24,3 +24,14 @@
 # --say-as hint. A later entry for the same word wins.
 
 project	PRAH-ject
+
+# idempotent: the voice has no lexicon; it reads a word from its subword
+# pieces, and "idempotent" (id+emp+otent; ID+EMP+OT+ENT in capitals) came out
+# as "I damp it int" when said alone and spelled "I D M potent" in capitals.
+# Lower case on purpose: in these respellings a capital syllable ("POTE") was
+# sometimes spelled out letter by letter. Each form needs its own row: matching
+# is whole words only.
+idempotent	eye-dem-poe-tent
+idempotence	eye-dem-poe-tence
+idempotency	eye-dem-poe-ten-see
+idempotently	eye-dem-poe-tent-lee
